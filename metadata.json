@@ -1,0 +1,6 @@
+{
+  "name": "Documentary Video Maker",
+  "description": "Native Android documentary video editor with numbered image timelines, timestamp script syncing, voiceover & music mixing, smart zoom, transitions, and hardware MP4 rendering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

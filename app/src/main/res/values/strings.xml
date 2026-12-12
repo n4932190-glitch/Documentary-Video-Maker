@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Documentary Video Maker</string>
+    <string name="export_notification_channel_name">Video Export Progress</string>
+    <string name="export_notification_channel_desc">Shows live rendering and MP4 encoding progress</string>
+</resources>
