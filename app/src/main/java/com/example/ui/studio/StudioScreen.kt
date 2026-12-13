@@ -640,14 +640,20 @@ private fun MultiTrackTimelineSection(
 
                         // Transitions Track
                         Row(modifier = Modifier.fillMaxWidth().height(28.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            sortedClips.forEach { clip ->
+                            sortedClips.forEachIndexed { idx, clip ->
                                 val wDp = ((clip.durationUs / 1_000_000f) * pxPerSec).dp.coerceAtLeast(28.dp)
+                                val hasActiveTrans = idx > 0 && project.autoTransitionEnabled && clip.transitionEffect != null
+                                val transLabel = when {
+                                    idx == 0 -> "Start"
+                                    !project.autoTransitionEnabled -> "Direct Cut"
+                                    else -> clip.transitionEffect?.label ?: "Direct Cut"
+                                }
                                 Box(
                                     modifier = Modifier
                                         .width(wDp)
                                         .height(28.dp)
                                         .clip(RoundedCornerShape(5.dp))
-                                        .background(StudioViolet.copy(alpha = if (clip.transitionIn.enabled) 0.45f else 0.15f))
+                                        .background(StudioViolet.copy(alpha = if (hasActiveTrans) 0.45f else 0.15f))
                                         .clickable {
                                             viewModel.selectClip(clip.id)
                                             viewModel.setActiveTab(StudioToolTab.TRANSITIONS)
@@ -655,7 +661,7 @@ private fun MultiTrackTimelineSection(
                                     contentAlignment = Alignment.CenterStart
                                 ) {
                                     Text(
-                                        text = clip.transitionIn.type.label,
+                                        text = transLabel,
                                         style = MaterialTheme.typography.labelSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,

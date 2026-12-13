@@ -75,84 +75,12 @@ enum class ImageFitMode(val label: String) {
 }
 
 @Serializable
-enum class AutoZoomMode(val label: String) {
-    AUTO_ZOOM_IN("Auto Zoom In"),
-    AUTO_ZOOM_OUT("Auto Zoom Out"),
-    AUTO_PAN("Auto Pan"),
-    CENTER_FOCUS("Center Focus"),
-    FACE_FOCUS("Face Focus"),
-    NO_ZOOM("No Zoom")
-}
-
-@Serializable
-enum class ManualZoomDirection(val label: String) {
-    NONE("None"),
-    ZOOM_IN("Zoom In"),
-    ZOOM_OUT("Zoom Out"),
-    PAN_LEFT("Pan Left"),
-    PAN_RIGHT("Pan Right"),
-    PAN_UP("Pan Up"),
-    PAN_DOWN("Pan Down"),
-    CUSTOM("Custom Keyframes")
-}
-
-@Serializable
 enum class EasingType(val label: String) {
     LINEAR("Linear"),
     EASE_IN_OUT("Ease In-Out"),
     EASE_OUT("Ease Out"),
     EASE_IN("Ease In")
 }
-
-@Serializable
-data class ZoomConfig(
-    val autoMode: AutoZoomMode = AutoZoomMode.AUTO_ZOOM_IN,
-    val manualOverride: Boolean = false,
-    val manualDirection: ManualZoomDirection = ManualZoomDirection.NONE,
-    val intensity: Float = 0.22f, // 0.05..0.60
-    val speed: Float = 1.0f, // 0.5..2.0
-    val startScale: Float = 1.0f,
-    val endScale: Float = 1.18f,
-    val startX: Float = 0.5f,
-    val startY: Float = 0.5f,
-    val endX: Float = 0.5f,
-    val endY: Float = 0.5f,
-    val easing: EasingType = EasingType.EASE_IN_OUT,
-    val faceFocusX: Float? = null,
-    val faceFocusY: Float? = null
-)
-
-@Serializable
-enum class AutoTransitionMode(val label: String) {
-    SMART_AUTO("Smart Automatic"),
-    RANDOM("Random (Seeded)"),
-    SMOOTH("Smooth Dissolve"),
-    SAME_ALL("Same For All"),
-    DIRECT_CUTS("Direct Cuts")
-}
-
-@Serializable
-enum class TransitionType(val label: String) {
-    DIRECT_CUT("Direct Cut"),
-    CROSS_DISSOLVE("Cross Dissolve"),
-    FADE_IN("Fade In"),
-    FADE_OUT("Fade Out"),
-    SLIDE_LEFT("Slide Left"),
-    SLIDE_RIGHT("Slide Right"),
-    SLIDE_UP("Slide Up"),
-    SLIDE_DOWN("Slide Down"),
-    ZOOM_TRANSITION("Zoom Transition"),
-    BLUR_TRANSITION("Blur Transition")
-}
-
-@Serializable
-data class TransitionConfig(
-    val type: TransitionType = TransitionType.CROSS_DISSOLVE,
-    val durationMs: Int = 600,
-    val intensity: Float = 0.75f,
-    val enabled: Boolean = true,
-    val manualOverride: Boolean = false
-)
 
 @Serializable
 data class ImageAdjustments(
@@ -198,8 +126,7 @@ data class TimelineClip(
     val imageNumber: Int,
     val startUs: Long,
     val endUs: Long,
-    val zoomConfig: ZoomConfig = ZoomConfig(),
-    val transitionIn: TransitionConfig = TransitionConfig(),
+    val transitionEffect: com.example.engine.render.TransitionEffect? = null,
     val label: String = ""
 ) {
     val durationUs: Long get() = (endUs - startUs).coerceAtLeast(0L)
@@ -328,10 +255,8 @@ data class DocumentaryProjectData(
     val resolution: VideoResolution = VideoResolution.FHD_1080P,
     val fps: Int = 30,
     val defaultFitMode: ImageFitMode = ImageFitMode.FILL,
-    val defaultZoomMode: AutoZoomMode = AutoZoomMode.AUTO_ZOOM_IN,
-    val defaultTransitionMode: AutoTransitionMode = AutoTransitionMode.SMART_AUTO,
-    val defaultTransitionType: TransitionType = TransitionType.CROSS_DISSOLVE,
-    val defaultTransitionDurationMs: Int = 600,
+    val autoTransitionEnabled: Boolean = true,
+    val transitionDurationMs: Int = com.example.engine.render.AllTransitionsAutoEngine.DEFAULT_DURATION_MS,
     val randomSeed: Long = System.currentTimeMillis(),
     val rawScriptText: String = "",
     val images: List<ProjectImageItem> = emptyList(),

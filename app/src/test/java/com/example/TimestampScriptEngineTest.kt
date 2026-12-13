@@ -2,14 +2,8 @@ package com.example
 
 import com.example.data.model.AudioClip
 import com.example.data.model.AudioTrackType
-import com.example.data.model.AutoTransitionMode
-import com.example.data.model.AutoZoomMode
 import com.example.data.model.DocumentaryProjectData
-import com.example.data.model.ManualZoomDirection
 import com.example.data.model.ProjectImageItem
-import com.example.data.model.TransitionConfig
-import com.example.data.model.TransitionType
-import com.example.data.model.ZoomConfig
 import com.example.engine.export.Mp4VerifierAndPublisher
 import com.example.engine.render.RenderMath
 import com.example.engine.script.TimestampScriptEngine
@@ -74,42 +68,37 @@ class TimestampScriptEngineTest {
     }
 
     @Test
-    fun `seeded random transitions are deterministic and preserve total project duration`() {
-        val images = sampleImages(3)
+    fun `shuffle bag clip generation preserves total project duration and persists transitions`() {
+        val images = sampleImages(4)
         val script = """
             00:00:00 - 00:00:04 | Image 1
             00:00:04 - 00:00:08 | Image 2
             00:00:08 - 00:00:12 | Image 3
+            00:00:12 - 00:00:16 | Image 4
         """.trimIndent()
         val parsed = TimestampScriptEngine.parseAndValidate(script, images)
-        val clipsA = TimestampScriptEngine.buildClipsFromEntries(
-            parsed.entries, images, emptyList(),
-            AutoZoomMode.AUTO_ZOOM_IN, AutoTransitionMode.RANDOM,
-            TransitionType.CROSS_DISSOLVE, 600, randomSeed = 12345L
+        val clips = TimestampScriptEngine.buildClipsFromEntries(
+            entries = parsed.entries,
+            images = images,
+            existingClips = emptyList()
         )
-        val clipsB = TimestampScriptEngine.buildClipsFromEntries(
-            parsed.entries, images, emptyList(),
-            AutoZoomMode.AUTO_ZOOM_IN, AutoTransitionMode.RANDOM,
-            TransitionType.CROSS_DISSOLVE, 600, randomSeed = 12345L
-        )
+        assertEquals(4, clips.size)
+        assertEquals(null, clips[0].transitionEffect)
+        assertEquals(3, clips.drop(1).mapNotNull { it.transitionEffect }.toSet().size)
 
-        assertEquals(clipsA.map { it.transitionIn }, clipsB.map { it.transitionIn })
-        val proj = DocumentaryProjectData(name = "Test", images = images, clips = clipsA)
-        assertEquals(12_000_000L, proj.totalDurationUs)
+        val rebuilt = TimestampScriptEngine.buildClipsFromEntries(
+            entries = parsed.entries,
+            images = images,
+            existingClips = clips
+        )
+        assertEquals(clips.map { it.transitionEffect }, rebuilt.map { it.transitionEffect })
+
+        val proj = DocumentaryProjectData(name = "Test", images = images, clips = clips)
+        assertEquals(16_000_000L, proj.totalDurationUs)
     }
 
     @Test
-    fun `manual zoom overrides automatic zoom and audio fade envelope computes accurately`() {
-        val zoomCfg = ZoomConfig(
-            autoMode = AutoZoomMode.NO_ZOOM,
-            manualOverride = true,
-            manualDirection = ManualZoomDirection.ZOOM_IN,
-            startScale = 1.0f,
-            endScale = 1.5f
-        )
-        val midZoom = RenderMath.evaluateZoom(zoomCfg, 0.5f)
-        assertTrue(midZoom.scale > 1.2f)
-
+    fun `audio fade envelope computes accurately`() {
         val audio = AudioClip(
             trackType = AudioTrackType.VOICEOVER,
             uriString = "content://audio/1",

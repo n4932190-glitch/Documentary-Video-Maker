@@ -26,7 +26,6 @@ import com.example.data.model.ImageAdjustments
 import com.example.data.model.ImageFitMode
 import com.example.data.model.ProjectImageItem
 import com.example.data.model.TextAlignmentOption
-import com.example.data.model.TransitionType
 import com.example.ui.theme.OverlayFontOption
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -146,7 +145,6 @@ class EglFrameRenderer(
         GLES20.glDeleteShader(vertexShader)
         GLES20.glDeleteShader(fragmentShader)
 
-        // Create 1x1 black fallback texture & dynamic overlay texture
         val blackBmp = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
         blackDummyTexId = uploadBitmapTexture(blackBmp)
         blackBmp.recycle()
@@ -187,7 +185,6 @@ class EglFrameRenderer(
             GpuTexEntry(blackDummyTexId, outputWidth, outputHeight)
         }
 
-        // Draw crisp Hindi/English text overlays to transparent overlayBitmap and upload
         drawTextOverlaysToBitmap(frameState.activeTextOverlays)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexId)
@@ -250,31 +247,19 @@ class EglFrameRenderer(
             GLES20.glGetUniformLocation(programId, "uColorAdjB"),
             adjB.brightness, adjB.contrast, adjB.saturation, adjB.temperature
         )
-        GLES20.glUniform3f(
-            GLES20.glGetUniformLocation(programId, "uFilterA"),
-            adjA.blurRadius / 20f, adjA.sharpness, adjA.opacity
+        GLES20.glUniform4f(
+            GLES20.glGetUniformLocation(programId, "uFilterAB"),
+            adjA.blurRadius / 20f, adjA.sharpness, adjA.opacity, adjB.opacity
         )
         GLES20.glUniform2f(
             GLES20.glGetUniformLocation(programId, "uTexelSize"),
             1f / outputWidth.toFloat(), 1f / outputHeight.toFloat()
         )
 
-        val transCode = when (frameState.transition?.type) {
-            null, TransitionType.DIRECT_CUT -> 0
-            TransitionType.CROSS_DISSOLVE -> 1
-            TransitionType.FADE_IN, TransitionType.FADE_OUT -> 1
-            TransitionType.SLIDE_LEFT -> 2
-            TransitionType.SLIDE_RIGHT -> 3
-            TransitionType.SLIDE_UP -> 4
-            TransitionType.SLIDE_DOWN -> 5
-            TransitionType.ZOOM_TRANSITION -> 6
-            TransitionType.BLUR_TRANSITION -> 7
-        }
-        val hasOutgoing = if (frameState.outgoingClip != null) 1 else 0
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(programId, "uTransType"), if (hasOutgoing == 1) transCode else 0)
+        val hasOutgoing = frameState.outgoingClip != null && frameState.transitionEffect != null
+        val transCode = if (hasOutgoing) frameState.transitionEffect!!.shaderId else 0
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(programId, "uTransType"), transCode)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uTransProgress"), frameState.transitionProgress)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uTransIntensity"), frameState.transition?.intensity ?: 0.75f)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uBlackFadeAlpha"), frameState.fadeBlackOverlayAlpha)
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
@@ -494,9 +479,6 @@ class EglFrameRenderer(
         return shader
     }
 
-    private fun GLES20_UniformLocation(program: Int, name: String): Int =
-        GLES20.glGetUniformLocation(program, name)
-
     fun release() {
         runCatching {
             gpuTextureCache.evictAll()
@@ -532,8 +514,8 @@ class EglFrameRenderer(
             precision mediump float;
             varying vec2 vTexCoord;
 
-            uniform sampler2D uTexA;
-            uniform sampler2D uTexB;
+            uniform sampler2D uTexA; // Incoming clip
+            uniform sampler2D uTexB; // Outgoing clip
             uniform sampler2D uOverlayTex;
 
             uniform vec4 uZoomA; // scale, focusX, focusY, isFill
@@ -542,16 +524,39 @@ class EglFrameRenderer(
 
             uniform vec4 uColorAdjA; // brightness, contrast, saturation, temperature
             uniform vec4 uColorAdjB;
-            uniform vec3 uFilterA; // blurNorm, sharpness, opacity
+            uniform vec4 uFilterAB; // blurNormA, sharpnessA, opacityA, opacityB
             uniform vec2 uTexelSize;
 
-            uniform int uTransType; // 0=cut,1=dissolve,2=slideL,3=slideR,4=slideU,5=slideD,6=zoom,7=blur
-            uniform float uTransProgress;
-            uniform float uTransIntensity;
-            uniform float uBlackFadeAlpha;
+            uniform int uTransType; // 0 = direct cut, 1..32 = TransitionEffect.shaderId
+            uniform float uTransProgress; // 0.0 (outgoing B) -> 1.0 (incoming A)
 
-            vec2 mapUV(vec2 uv, float canvasAsp, float imgAsp, vec4 zoom) {
-                vec2 centered = uv - 0.5;
+            const float PI = 3.14159265;
+
+            float hash21(vec2 p) {
+                p = fract(p * vec2(123.34, 456.21));
+                p += dot(p, p + 45.32);
+                return fract(p.x * p.y);
+            }
+
+            vec2 hash22(vec2 p) {
+                float h1 = hash21(p);
+                float h2 = hash21(p + 19.37);
+                return vec2(h1, h2);
+            }
+
+            vec2 mirrorUV(vec2 uv) {
+                vec2 m = mod(uv, 2.0);
+                return vec2(
+                    m.x > 1.0 ? 2.0 - m.x : m.x,
+                    m.y > 1.0 ? 2.0 - m.y : m.y
+                );
+            }
+
+            vec2 mapUV(vec2 screenUv, float canvasAsp, float imgAsp, vec4 zoom) {
+                float sc = max(zoom.x, 1.0);
+                vec2 focus = vec2(zoom.y, zoom.z);
+                vec2 zUv = clamp((screenUv - focus) / sc + focus, 0.0, 1.0);
+                vec2 centered = zUv - 0.5;
                 float isFill = zoom.w;
                 if (isFill > 0.5) {
                     if (imgAsp > canvasAsp) {
@@ -566,123 +571,370 @@ class EglFrameRenderer(
                         centered.x *= (canvasAsp / imgAsp);
                     }
                 }
-                float sc = max(zoom.x, 1.0);
-                vec2 focusOffset = vec2(zoom.y - 0.5, zoom.z - 0.5);
-                return (centered / sc) + 0.5 + focusOffset * (1.0 - 1.0 / sc);
-            }
-
-            vec4 sampleSafe(sampler2D tex, vec2 uv) {
-                if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-                    return vec4(0.0, 0.0, 0.0, 1.0);
-                }
-                return texture2D(tex, uv);
-            }
-
-            vec4 sampleBlurred(sampler2D tex, vec2 uv, float radiusNorm) {
-                if (radiusNorm <= 0.005) return sampleSafe(tex, uv);
-                float off = radiusNorm * 0.014;
-                vec4 sum = sampleSafe(tex, uv) * 0.25;
-                sum += sampleSafe(tex, uv + vec2(-off, -off)) * 0.09375;
-                sum += sampleSafe(tex, uv + vec2( off, -off)) * 0.09375;
-                sum += sampleSafe(tex, uv + vec2(-off,  off)) * 0.09375;
-                sum += sampleSafe(tex, uv + vec2( off,  off)) * 0.09375;
-                sum += sampleSafe(tex, uv + vec2(-off, 0.0)) * 0.09375;
-                sum += sampleSafe(tex, uv + vec2( off, 0.0)) * 0.09375;
-                sum += sampleSafe(tex, uv + vec2(0.0, -off)) * 0.09375;
-                sum += sampleSafe(tex, uv + vec2(0.0,  off)) * 0.09375;
-                return sum;
+                return centered + 0.5;
             }
 
             vec3 applyColorAdj(vec3 rgb, vec4 adj) {
-                rgb += adj.x; // brightness
-                rgb = (rgb - 0.5) * adj.y + 0.5; // contrast
+                rgb += adj.x;
+                rgb = (rgb - 0.5) * adj.y + 0.5;
                 float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
-                rgb = mix(vec3(luma), rgb, adj.z); // saturation
+                rgb = mix(vec3(luma), rgb, adj.z);
                 rgb.r += adj.w * 0.15;
                 rgb.b -= adj.w * 0.15;
                 return clamp(rgb, 0.0, 1.0);
             }
 
+            vec3 sampleClipScreen(sampler2D tex, vec2 screenUv, float imgAsp, vec4 zoom, vec4 adj, float opacity, bool mirrorEdges) {
+                vec2 sUv = mirrorEdges ? mirrorUV(screenUv) : clamp(screenUv, 0.0, 1.0);
+                vec2 texUv = mapUV(sUv, uAspects.x, imgAsp, zoom);
+                if (texUv.x < 0.0 || texUv.x > 1.0 || texUv.y < 0.0 || texUv.y > 1.0) {
+                    return vec3(0.0);
+                }
+                vec3 rgb = texture2D(tex, texUv).rgb;
+                return applyColorAdj(rgb, adj) * opacity;
+            }
+
+            vec3 sampleBaseA(vec2 screenUv, bool mirrorEdges) {
+                return sampleClipScreen(uTexA, screenUv, uAspects.y, uZoomA, uColorAdjA, uFilterAB.z, mirrorEdges);
+            }
+
+            vec3 sampleBaseB(vec2 screenUv, bool mirrorEdges) {
+                return sampleClipScreen(uTexB, screenUv, uAspects.z, uZoomB, uColorAdjB, uFilterAB.w, mirrorEdges);
+            }
+
+            vec3 sampleClipBlurred(sampler2D tex, vec2 screenUv, float imgAsp, vec4 zoom, vec4 adj, float opacity, float radiusNorm) {
+                if (radiusNorm <= 0.005) {
+                    return sampleClipScreen(tex, screenUv, imgAsp, zoom, adj, opacity, true);
+                }
+                float off = radiusNorm * 0.018;
+                vec3 sum = sampleClipScreen(tex, screenUv, imgAsp, zoom, adj, opacity, true) * 0.25;
+                sum += sampleClipScreen(tex, screenUv + vec2(-off, -off), imgAsp, zoom, adj, opacity, true) * 0.09375;
+                sum += sampleClipScreen(tex, screenUv + vec2( off, -off), imgAsp, zoom, adj, opacity, true) * 0.09375;
+                sum += sampleClipScreen(tex, screenUv + vec2(-off,  off), imgAsp, zoom, adj, opacity, true) * 0.09375;
+                sum += sampleClipScreen(tex, screenUv + vec2( off,  off), imgAsp, zoom, adj, opacity, true) * 0.09375;
+                sum += sampleClipScreen(tex, screenUv + vec2(-off, 0.0), imgAsp, zoom, adj, opacity, true) * 0.09375;
+                sum += sampleClipScreen(tex, screenUv + vec2( off, 0.0), imgAsp, zoom, adj, opacity, true) * 0.09375;
+                sum += sampleClipScreen(tex, screenUv + vec2(0.0, -off), imgAsp, zoom, adj, opacity, true) * 0.09375;
+                sum += sampleClipScreen(tex, screenUv + vec2(0.0,  off), imgAsp, zoom, adj, opacity, true) * 0.09375;
+                return sum;
+            }
+
+            vec3 sampleDirBlur(sampler2D tex, vec2 screenUv, vec2 dir, float imgAsp, vec4 zoom, vec4 adj, float opacity) {
+                vec3 acc = vec3(0.0);
+                for (int i = -3; i <= 3; i++) {
+                    float fi = float(i) / 3.0;
+                    acc += sampleClipScreen(tex, screenUv + dir * fi, imgAsp, zoom, adj, opacity, true);
+                }
+                return acc / 7.0;
+            }
+
+            vec3 sampleRadialBlur(sampler2D tex, vec2 screenUv, float strength, float imgAsp, vec4 zoom, vec4 adj, float opacity) {
+                vec2 toCenter = screenUv - 0.5;
+                vec3 acc = vec3(0.0);
+                for (int i = 0; i < 6; i++) {
+                    float f = float(i) / 5.0;
+                    vec2 sampleUv = 0.5 + toCenter * (1.0 - f * strength);
+                    acc += sampleClipScreen(tex, sampleUv, imgAsp, zoom, adj, opacity, true);
+                }
+                return acc / 6.0;
+            }
+
+            vec2 rotateScreenUv(vec2 uv, float angle, float zoomBoost) {
+                vec2 d = (uv - 0.5);
+                d.x *= uAspects.x;
+                float c = cos(angle);
+                float s = sin(angle);
+                vec2 r = vec2(d.x * c - d.y * s, d.x * s + d.y * c) / max(zoomBoost, 1.0);
+                r.x /= uAspects.x;
+                return r + 0.5;
+            }
+
             void main() {
-                vec2 uvA = mapUV(vTexCoord, uAspects.x, uAspects.y, uZoomA);
-                float extraBlurA = uFilterA.x;
-                if (uTransType == 7) {
-                    extraBlurA = max(extraBlurA, (1.0 - uTransProgress) * uTransIntensity);
+                vec3 colA = sampleClipBlurred(uTexA, vTexCoord, uAspects.y, uZoomA, uColorAdjA, uFilterAB.z, uFilterAB.x);
+                if (uFilterAB.y > 0.01) {
+                    vec3 sharpSample = 5.0 * colA
+                        - sampleBaseA(vTexCoord + vec2(uTexelSize.x, 0.0), false)
+                        - sampleBaseA(vTexCoord - vec2(uTexelSize.x, 0.0), false)
+                        - sampleBaseA(vTexCoord + vec2(0.0, uTexelSize.y), false)
+                        - sampleBaseA(vTexCoord - vec2(0.0, uTexelSize.y), false);
+                    colA = mix(colA, clamp(sharpSample, 0.0, 1.0), uFilterAB.y * 0.45);
                 }
 
-                vec4 colA = sampleBlurred(uTexA, uvA, extraBlurA);
-                if (uFilterA.y > 0.01) {
-                    vec3 sharpSample = 5.0 * colA.rgb
-                        - sampleSafe(uTexA, uvA + vec2(uTexelSize.x, 0.0)).rgb
-                        - sampleSafe(uTexA, uvA - vec2(uTexelSize.x, 0.0)).rgb
-                        - sampleSafe(uTexA, uvA + vec2(0.0, uTexelSize.y)).rgb
-                        - sampleSafe(uTexA, uvA - vec2(0.0, uTexelSize.y)).rgb;
-                    colA.rgb = mix(colA.rgb, clamp(sharpSample, 0.0, 1.0), uFilterA.y * 0.45);
-                }
-                colA.rgb = applyColorAdj(colA.rgb, uColorAdjA) * uFilterA.z;
-
-                vec4 finalColor = vec4(colA.rgb, 1.0);
+                vec3 finalRgb = colA;
 
                 if (uTransType > 0) {
                     float p = clamp(uTransProgress, 0.0, 1.0);
-                    vec2 uvB = mapUV(vTexCoord, uAspects.x, uAspects.z, uZoomB);
-                    vec4 colB = sampleSafe(uTexB, uvB);
-                    colB.rgb = applyColorAdj(colB.rgb, uColorAdjB);
+                    float midPeak = sin(p * PI);
+                    vec3 colB = sampleBaseB(vTexCoord, false);
 
                     if (uTransType == 1) {
-                        finalColor = mix(colB, colA, p);
+                        // 1. Cross Dissolve
+                        finalRgb = mix(colB, colA, p);
                     } else if (uTransType == 2) {
-                        if (vTexCoord.x >= 1.0 - p) {
-                            vec2 shiftedA = mapUV(vec2(vTexCoord.x - (1.0 - p), vTexCoord.y), uAspects.x, uAspects.y, uZoomA);
-                            finalColor = vec4(applyColorAdj(sampleSafe(uTexA, shiftedA).rgb, uColorAdjA), 1.0);
+                        // 2. Fade to Black
+                        if (p < 0.5) {
+                            finalRgb = mix(colB, vec3(0.0), p * 2.0);
                         } else {
-                            vec2 shiftedB = mapUV(vec2(vTexCoord.x + p, vTexCoord.y), uAspects.x, uAspects.z, uZoomB);
-                            finalColor = vec4(applyColorAdj(sampleSafe(uTexB, shiftedB).rgb, uColorAdjB), 1.0);
+                            finalRgb = mix(vec3(0.0), colA, (p - 0.5) * 2.0);
                         }
                     } else if (uTransType == 3) {
-                        if (vTexCoord.x <= p) {
-                            vec2 shiftedA = mapUV(vec2(vTexCoord.x + (1.0 - p), vTexCoord.y), uAspects.x, uAspects.y, uZoomA);
-                            finalColor = vec4(applyColorAdj(sampleSafe(uTexA, shiftedA).rgb, uColorAdjA), 1.0);
+                        // 3. Fade to White
+                        if (p < 0.5) {
+                            finalRgb = mix(colB, vec3(1.0), p * 2.0);
                         } else {
-                            vec2 shiftedB = mapUV(vec2(vTexCoord.x - p, vTexCoord.y), uAspects.x, uAspects.z, uZoomB);
-                            finalColor = vec4(applyColorAdj(sampleSafe(uTexB, shiftedB).rgb, uColorAdjB), 1.0);
+                            finalRgb = mix(vec3(1.0), colA, (p - 0.5) * 2.0);
                         }
                     } else if (uTransType == 4) {
-                        if (vTexCoord.y >= 1.0 - p) {
-                            vec2 shiftedA = mapUV(vec2(vTexCoord.x, vTexCoord.y - (1.0 - p)), uAspects.x, uAspects.y, uZoomA);
-                            finalColor = vec4(applyColorAdj(sampleSafe(uTexA, shiftedA).rgb, uColorAdjA), 1.0);
-                        } else {
-                            vec2 shiftedB = mapUV(vec2(vTexCoord.x, vTexCoord.y + p), uAspects.x, uAspects.z, uZoomB);
-                            finalColor = vec4(applyColorAdj(sampleSafe(uTexB, shiftedB).rgb, uColorAdjB), 1.0);
-                        }
+                        // 4. Flash
+                        float flash = midPeak * exp(-pow((p - 0.48) * 5.2, 2.0));
+                        vec3 base = mix(colB, colA, smoothstep(0.25, 0.75, p));
+                        finalRgb = clamp(base + vec3(flash * 1.15), 0.0, 1.0);
                     } else if (uTransType == 5) {
-                        if (vTexCoord.y <= p) {
-                            vec2 shiftedA = mapUV(vec2(vTexCoord.x, vTexCoord.y + (1.0 - p)), uAspects.x, uAspects.y, uZoomA);
-                            finalColor = vec4(applyColorAdj(sampleSafe(uTexA, shiftedA).rgb, uColorAdjA), 1.0);
+                        // 5. Slide Left (A enters from right over B)
+                        if (vTexCoord.x >= 1.0 - p) {
+                            finalRgb = sampleBaseA(vec2(vTexCoord.x - (1.0 - p), vTexCoord.y), false);
                         } else {
-                            vec2 shiftedB = mapUV(vec2(vTexCoord.x, vTexCoord.y - p), uAspects.x, uAspects.z, uZoomB);
-                            finalColor = vec4(applyColorAdj(sampleSafe(uTexB, shiftedB).rgb, uColorAdjB), 1.0);
+                            finalRgb = colB * (1.0 - 0.15 * p);
                         }
                     } else if (uTransType == 6) {
-                        vec4 zoomedZoomB = vec4(uZoomB.x + p * 0.45 * uTransIntensity, uZoomB.y, uZoomB.z, uZoomB.w);
-                        vec2 zUvB = mapUV(vTexCoord, uAspects.x, uAspects.z, zoomedZoomB);
-                        vec4 zColB = vec4(applyColorAdj(sampleSafe(uTexB, zUvB).rgb, uColorAdjB), 1.0);
-                        finalColor = mix(zColB, colA, p);
+                        // 6. Slide Right (A enters from left over B)
+                        if (vTexCoord.x <= p) {
+                            finalRgb = sampleBaseA(vec2(vTexCoord.x + (1.0 - p), vTexCoord.y), false);
+                        } else {
+                            finalRgb = colB * (1.0 - 0.15 * p);
+                        }
                     } else if (uTransType == 7) {
-                        vec4 bColB = sampleBlurred(uTexB, uvB, p * uTransIntensity);
-                        bColB.rgb = applyColorAdj(bColB.rgb, uColorAdjB);
-                        finalColor = mix(bColB, colA, p);
+                        // 7. Slide Up (A enters from bottom over B)
+                        if (vTexCoord.y >= 1.0 - p) {
+                            finalRgb = sampleBaseA(vec2(vTexCoord.x, vTexCoord.y - (1.0 - p)), false);
+                        } else {
+                            finalRgb = colB * (1.0 - 0.15 * p);
+                        }
+                    } else if (uTransType == 8) {
+                        // 8. Slide Down (A enters from top over B)
+                        if (vTexCoord.y <= p) {
+                            finalRgb = sampleBaseA(vec2(vTexCoord.x, vTexCoord.y + (1.0 - p)), false);
+                        } else {
+                            finalRgb = colB * (1.0 - 0.15 * p);
+                        }
+                    } else if (uTransType == 9) {
+                        // 9. Linear Wipe
+                        float edge = mix(-0.05, 1.05, p);
+                        float reveal = 1.0 - smoothstep(edge - 0.05, edge, vTexCoord.x);
+                        finalRgb = mix(colB, colA, reveal);
+                    } else if (uTransType == 10) {
+                        // 10. Circle Wipe
+                        float dist = length((vTexCoord - 0.5) * vec2(uAspects.x, 1.0));
+                        float maxR = length(vec2(0.5 * uAspects.x, 0.5)) + 0.06;
+                        float r = mix(-0.06, maxR, p);
+                        float reveal = 1.0 - smoothstep(r - 0.06, r, dist);
+                        finalRgb = mix(colB, colA, reveal);
+                    } else if (uTransType == 11) {
+                        // 11. Diagonal Wipe
+                        float d = (vTexCoord.x + vTexCoord.y) * 0.5;
+                        float edge = mix(-0.06, 1.06, p);
+                        float reveal = 1.0 - smoothstep(edge - 0.06, edge, d);
+                        finalRgb = mix(colB, colA, reveal);
+                    } else if (uTransType == 12) {
+                        // 12. Clock Wipe
+                        vec2 d = vTexCoord - 0.5;
+                        float normAng = 0.0;
+                        if (abs(d.x) + abs(d.y) > 0.0001) {
+                            float ang = atan(d.x, -d.y);
+                            normAng = mod(ang + 2.0 * PI, 2.0 * PI) / (2.0 * PI);
+                        }
+                        float edge = mix(-0.04, 1.04, p);
+                        float reveal = 1.0 - smoothstep(edge - 0.04, edge, normAng);
+                        if (p <= 0.001) reveal = 0.0;
+                        if (p >= 0.999) reveal = 1.0;
+                        finalRgb = mix(colB, colA, reveal);
+                    } else if (uTransType == 13) {
+                        // 13. Zoom In Transition
+                        vec2 uvBz = (vTexCoord - 0.5) / (1.0 + p * 0.45) + 0.5;
+                        vec2 uvAz = (vTexCoord - 0.5) / (1.0 + (1.0 - p) * 0.15) + 0.5;
+                        finalRgb = mix(sampleBaseB(uvBz, false), sampleBaseA(uvAz, false), p);
+                    } else if (uTransType == 14) {
+                        // 14. Zoom Out Transition
+                        vec2 uvBz = (vTexCoord - 0.5) / (1.0 + p * 0.15) + 0.5;
+                        vec2 uvAz = (vTexCoord - 0.5) / (1.0 + (1.0 - p) * 0.45) + 0.5;
+                        finalRgb = mix(sampleBaseB(uvBz, false), sampleBaseA(uvAz, false), p);
+                    } else if (uTransType == 15) {
+                        // 15. Zoom Blur
+                        float str = midPeak * 0.24;
+                        vec3 bBlur = sampleRadialBlur(uTexB, vTexCoord, str, uAspects.z, uZoomB, uColorAdjB, uFilterAB.w);
+                        vec3 aBlur = sampleRadialBlur(uTexA, vTexCoord, str, uAspects.y, uZoomA, uColorAdjA, uFilterAB.z);
+                        finalRgb = mix(bBlur, aBlur, p);
+                    } else if (uTransType == 16) {
+                        // 16. Zoom Through
+                        vec2 uvBz = (vTexCoord - 0.5) / (1.0 + p * 0.90) + 0.5;
+                        vec2 uvAz = (vTexCoord - 0.5) / (1.0 + (1.0 - p) * 0.40) + 0.5;
+                        vec3 bSample = sampleBaseB(uvBz, true);
+                        vec3 aSample = sampleBaseA(uvAz, true);
+                        float glow = midPeak * 0.16 * (1.0 - smoothstep(0.0, 0.7, length(vTexCoord - 0.5)));
+                        finalRgb = clamp(mix(bSample, aSample, smoothstep(0.15, 0.85, p)) + vec3(glow), 0.0, 1.0);
+                    } else if (uTransType == 17) {
+                        // 17. Whip Pan
+                        vec2 dir = vec2(midPeak * 0.055, 0.0);
+                        if (vTexCoord.x >= 1.0 - p) {
+                            vec2 shA = vec2(vTexCoord.x - (1.0 - p), vTexCoord.y);
+                            finalRgb = sampleDirBlur(uTexA, shA, dir, uAspects.y, uZoomA, uColorAdjA, uFilterAB.z);
+                        } else {
+                            vec2 shB = vec2(vTexCoord.x + p, vTexCoord.y);
+                            finalRgb = sampleDirBlur(uTexB, shB, dir, uAspects.z, uZoomB, uColorAdjB, uFilterAB.w);
+                        }
+                    } else if (uTransType == 18) {
+                        // 18. Spin
+                        float boost = 1.0 + 0.55 * midPeak;
+                        vec2 spinUvB = rotateScreenUv(vTexCoord, p * (PI * 0.5), boost);
+                        vec2 spinUvA = rotateScreenUv(vTexCoord, -(1.0 - p) * (PI * 0.5), boost);
+                        finalRgb = mix(sampleBaseB(spinUvB, true), sampleBaseA(spinUvA, true), p);
+                    } else if (uTransType == 19) {
+                        // 19. Cube
+                        float splitX = 1.0 - p;
+                        if (vTexCoord.x < splitX && splitX > 0.001) {
+                            float fx = vTexCoord.x / splitX;
+                            float shade = mix(0.50, 1.0, splitX);
+                            finalRgb = sampleBaseB(vec2(fx, vTexCoord.y), false) * shade;
+                        } else if (p > 0.001) {
+                            float fx = (vTexCoord.x - splitX) / p;
+                            float shade = mix(0.50, 1.0, p);
+                            finalRgb = sampleBaseA(vec2(fx, vTexCoord.y), false) * shade;
+                        }
+                    } else if (uTransType == 20) {
+                        // 20. Push
+                        if (vTexCoord.x >= 1.0 - p) {
+                            finalRgb = sampleBaseA(vec2(vTexCoord.x - (1.0 - p), vTexCoord.y), false);
+                        } else {
+                            finalRgb = sampleBaseB(vec2(vTexCoord.x + p, vTexCoord.y), false);
+                        }
+                    } else if (uTransType == 21) {
+                        // 21. Motion Blur
+                        vec2 dir = vec2(midPeak * 0.042, midPeak * 0.010);
+                        vec3 bBlur = sampleDirBlur(uTexB, vTexCoord, dir, uAspects.z, uZoomB, uColorAdjB, uFilterAB.w);
+                        vec3 aBlur = sampleDirBlur(uTexA, vTexCoord, dir, uAspects.y, uZoomA, uColorAdjA, uFilterAB.z);
+                        finalRgb = mix(bBlur, aBlur, p);
+                    } else if (uTransType == 22) {
+                        // 22. Gaussian Blur
+                        float rad = midPeak * 1.45;
+                        vec3 bBlur = sampleClipBlurred(uTexB, vTexCoord, uAspects.z, uZoomB, uColorAdjB, uFilterAB.w, rad);
+                        vec3 aBlur = sampleClipBlurred(uTexA, vTexCoord, uAspects.y, uZoomA, uColorAdjA, uFilterAB.z, max(uFilterAB.x, rad));
+                        finalRgb = mix(bBlur, aBlur, p);
+                    } else if (uTransType == 23) {
+                        // 23. Focus Blur
+                        float rad = pow(midPeak, 0.7) * 1.65;
+                        vec3 bBlur = sampleClipBlurred(uTexB, vTexCoord, uAspects.z, uZoomB, uColorAdjB, uFilterAB.w, rad);
+                        vec3 aBlur = sampleClipBlurred(uTexA, vTexCoord, uAspects.y, uZoomA, uColorAdjA, uFilterAB.z, max(uFilterAB.x, rad));
+                        vec3 mixed = mix(bBlur, aBlur, p);
+                        finalRgb = clamp(mixed * (1.0 + 0.12 * midPeak), 0.0, 1.0);
+                    } else if (uTransType == 24) {
+                        // 24. Glitch
+                        float band = floor(vTexCoord.y * 22.0);
+                        float stepSeed = floor(p * 18.0);
+                        float h = hash21(vec2(band, stepSeed));
+                        float jx = (h - 0.5) * 0.14 * midPeak;
+                        float split = 0.022 * midPeak;
+                        vec2 gUv = vec2(vTexCoord.x + jx, vTexCoord.y);
+                        vec3 glitchB = vec3(
+                            sampleBaseB(gUv + vec2(split, 0.0), true).r,
+                            sampleBaseB(gUv, true).g,
+                            sampleBaseB(gUv - vec2(split, 0.0), true).b
+                        );
+                        vec3 glitchA = vec3(
+                            sampleBaseA(gUv + vec2(split, 0.0), true).r,
+                            sampleBaseA(gUv, true).g,
+                            sampleBaseA(gUv - vec2(split, 0.0), true).b
+                        );
+                        float swapThreshold = clamp(p + (h - 0.5) * 0.45 * midPeak, 0.0, 1.0);
+                        finalRgb = mix(glitchB, glitchA, smoothstep(0.35, 0.65, swapThreshold));
+                    } else if (uTransType == 25) {
+                        // 25. Pixelate
+                        if (midPeak < 0.02) {
+                            finalRgb = mix(colB, colA, p);
+                        } else {
+                            float grid = mix(180.0, 14.0, midPeak);
+                            vec2 pUv = (floor(vTexCoord * vec2(grid * uAspects.x, grid)) + 0.5) / vec2(grid * uAspects.x, grid);
+                            finalRgb = mix(sampleBaseB(pUv, true), sampleBaseA(pUv, true), p);
+                        }
+                    } else if (uTransType == 26) {
+                        // 26. Split
+                        float halfGap = p * 0.5;
+                        float distX = abs(vTexCoord.x - 0.5);
+                        if (distX < halfGap) {
+                            finalRgb = colA;
+                        } else {
+                            float shX = vTexCoord.x < 0.5 ? vTexCoord.x + halfGap : vTexCoord.x - halfGap;
+                            finalRgb = sampleBaseB(vec2(shX, vTexCoord.y), false);
+                        }
+                    } else if (uTransType == 27) {
+                        // 27. Mask Reveal (Diamond Mask)
+                        float d = abs(vTexCoord.x - 0.5) + abs(vTexCoord.y - 0.5);
+                        float edge = mix(-0.06, 1.06, p);
+                        float reveal = 1.0 - smoothstep(edge - 0.06, edge, d);
+                        finalRgb = mix(colB, colA, reveal);
+                    } else if (uTransType == 28) {
+                        // 28. Shatter
+                        vec2 scaled = vTexCoord * vec2(6.0, 4.0);
+                        vec2 cell = floor(scaled);
+                        vec2 local = fract(scaled);
+                        float bestDist = 9.0;
+                        vec2 bestCell = cell;
+                        for (int dy = -1; dy <= 1; dy++) {
+                            for (int dx = -1; dx <= 1; dx++) {
+                                vec2 nCell = cell + vec2(float(dx), float(dy));
+                                vec2 pt = vec2(float(dx), float(dy)) + 0.15 + 0.70 * hash22(nCell);
+                                float d = length(local - pt);
+                                if (d < bestDist) {
+                                    bestDist = d;
+                                    bestCell = nCell;
+                                }
+                            }
+                        }
+                        float cellRnd = hash21(bestCell + 3.17);
+                        float centerDist = clamp(length(bestCell / vec2(6.0, 4.0) - 0.5) * 1.4, 0.0, 1.0);
+                        float thresh = cellRnd * 0.55 + (1.0 - centerDist) * 0.35;
+                        float shardProgress = clamp((p * 1.15 - thresh * 0.75) / 0.35, 0.0, 1.0);
+                        vec2 dir = normalize(bestCell / vec2(6.0, 4.0) - 0.49 + vec2(0.01));
+                        vec3 movingB = sampleBaseB(vTexCoord - dir * shardProgress * 0.12, true);
+                        finalRgb = mix(movingB, colA, shardProgress);
+                    } else if (uTransType == 29) {
+                        // 29. Mosaic
+                        vec2 grid = vec2(8.0, 6.0);
+                        vec2 cell = floor(vTexCoord * grid);
+                        float h = hash21(cell);
+                        float wave = (cell.x / 8.0 + cell.y / 6.0) * 0.5;
+                        float thresh = h * 0.55 + wave * 0.45;
+                        float reveal = smoothstep(thresh - 0.08, thresh + 0.04, p * 1.14 - 0.04);
+                        finalRgb = mix(colB, colA, clamp(reveal, 0.0, 1.0));
+                    } else if (uTransType == 30) {
+                        // 30. Film Dissolve
+                        vec3 linB = pow(max(colB, vec3(0.0001)), vec3(2.2));
+                        vec3 linA = pow(max(colA, vec3(0.0001)), vec3(2.2));
+                        float filmP = smoothstep(0.0, 1.0, p);
+                        vec3 mixed = mix(linB, linA, filmP);
+                        finalRgb = pow(max(mixed, vec3(0.0001)), vec3(1.0 / 2.2));
+                    } else if (uTransType == 31) {
+                        // 31. Film Burn
+                        vec3 base = mix(colB, colA, smoothstep(0.2, 0.8, p));
+                        float blob1 = exp(-pow(length(vTexCoord - vec2(p, 0.35)) * 2.2, 2.0));
+                        float blob2 = exp(-pow(length(vTexCoord - vec2(1.0 - p * 0.7, 0.7)) * 2.6, 2.0));
+                        float burn = midPeak * clamp(blob1 + blob2 * 0.85, 0.0, 1.3);
+                        vec3 burnCol = vec3(1.25, 0.48, 0.08) * burn;
+                        finalRgb = clamp(base + burnCol, 0.0, 1.0);
+                    } else if (uTransType == 32) {
+                        // 32. Light Leak
+                        vec3 base = mix(colB, colA, p);
+                        float g1 = exp(-pow(length(vTexCoord - vec2(0.18 + p * 0.6, 0.22)) * 1.9, 2.0));
+                        float g2 = exp(-pow(length(vTexCoord - vec2(0.85 - p * 0.5, 0.78)) * 2.1, 2.0));
+                        vec3 leak = midPeak * (g1 * vec3(1.0, 0.76, 0.30) + g2 * vec3(0.95, 0.32, 0.65));
+                        finalRgb = 1.0 - (1.0 - base) * (1.0 - clamp(leak, 0.0, 0.92));
                     }
                 }
 
-                // Fade to/from black
-                finalColor.rgb = mix(finalColor.rgb, vec3(0.0), clamp(uBlackFadeAlpha, 0.0, 1.0));
-
                 // Composite Hindi/English text & title overlay
                 vec4 ov = texture2D(uOverlayTex, vTexCoord);
-                finalColor.rgb = mix(finalColor.rgb, ov.rgb, ov.a);
+                finalRgb = mix(finalRgb, ov.rgb, ov.a);
 
-                gl_FragColor = vec4(finalColor.rgb, 1.0);
+                gl_FragColor = vec4(finalRgb, 1.0);
             }
         """
     }

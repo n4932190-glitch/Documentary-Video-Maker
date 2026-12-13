@@ -5,10 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Matrix
-import android.graphics.PointF
-import android.media.FaceDetector
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -163,40 +160,6 @@ class MediaAssetManager(private val context: Context) {
             bitmapCache.put(cacheKey, decoded)
         }
         decoded
-    }
-
-    /**
-     * On-device face detection using Android's built-in FaceDetector (works offline with zero external API).
-     * Falls back safely to null (center focus) if no face is detected or decoding fails.
-     */
-    suspend fun detectPrimaryFaceCenterNormalized(uriString: String): PointF? = withContext(Dispatchers.IO) {
-        val sampled = loadSampledBitmap(uriString, 640) ?: return@withContext null
-        return@withContext runCatching {
-            val evenWidth = (sampled.width / 2) * 2
-            val evenHeight = (sampled.height / 2) * 2
-            if (evenWidth < 16 || evenHeight < 16) return@runCatching null
-
-            val rgb565 = Bitmap.createBitmap(evenWidth, evenHeight, Bitmap.Config.RGB_565)
-            val canvas = Canvas(rgb565)
-            canvas.drawBitmap(sampled, 0f, 0f, null)
-
-            val detector = FaceDetector(evenWidth, evenHeight, 3)
-            val faces = arrayOfNulls<FaceDetector.Face>(3)
-            val count = detector.findFaces(rgb565, faces)
-            rgb565.recycle()
-
-            if (count > 0) {
-                val best = faces.filterNotNull().maxByOrNull { it.confidence() }
-                if (best != null) {
-                    val mid = PointF()
-                    best.getMidPoint(mid)
-                    PointF(
-                        (mid.x / evenWidth.toFloat()).coerceIn(0.15f, 0.85f),
-                        (mid.y / evenHeight.toFloat()).coerceIn(0.15f, 0.85f)
-                    )
-                } else null
-            } else null
-        }.getOrNull()
     }
 
     fun clearBitmapCache() {

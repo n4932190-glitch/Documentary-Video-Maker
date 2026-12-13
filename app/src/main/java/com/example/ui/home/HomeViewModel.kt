@@ -13,8 +13,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.DocuMakerApplication
 import com.example.data.db.ExportSessionEntity
 import com.example.data.model.AspectRatioOption
-import com.example.data.model.AutoTransitionMode
-import com.example.data.model.AutoZoomMode
 import com.example.data.model.DocumentaryProjectData
 import com.example.data.model.ExportConfig
 import com.example.data.model.ImageFitMode
@@ -22,11 +20,11 @@ import com.example.data.model.ProjectImageItem
 import com.example.data.model.ProjectSortOrder
 import com.example.data.model.ProjectStatus
 import com.example.data.model.TextOverlayItem
-import com.example.data.model.TransitionType
 import com.example.data.model.VideoResolution
 import com.example.data.prefs.UserSettings
 import com.example.engine.export.NativeMp4Exporter
 import com.example.engine.media.MediaAssetManager
+import com.example.engine.render.AllTransitionsAutoEngine
 import com.example.engine.script.TimestampScriptEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -167,8 +165,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         resolution: VideoResolution,
         fps: Int,
         fitMode: ImageFitMode,
-        zoomMode: AutoZoomMode,
-        transitionMode: AutoTransitionMode,
+        autoTransitionEnabled: Boolean,
+        transitionDurationMs: Int,
         onCreated: (String) -> Unit
     ) {
         viewModelScope.launch {
@@ -179,8 +177,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 resolution = resolution,
                 fps = fps,
                 defaultFitMode = fitMode,
-                defaultZoomMode = zoomMode,
-                defaultTransitionMode = transitionMode
+                autoTransitionEnabled = autoTransitionEnabled,
+                transitionDurationMs = AllTransitionsAutoEngine.clampAndSnapDurationMs(transitionDurationMs)
             )
             repository.saveProject(project)
             onCreated(project.id)
@@ -310,12 +308,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             val clips = TimestampScriptEngine.buildClipsFromEntries(
                 entries = parseRes.entries,
                 images = sampleImages,
-                existingClips = emptyList(),
-                defaultZoomMode = AutoZoomMode.AUTO_ZOOM_IN,
-                defaultTransitionMode = AutoTransitionMode.SMART_AUTO,
-                defaultTransitionType = TransitionType.CROSS_DISSOLVE,
-                defaultTransitionDurationMs = 600,
-                randomSeed = 42L
+                existingClips = emptyList()
             )
 
             val sampleOverlays = listOf(

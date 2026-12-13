@@ -67,15 +67,15 @@ class MainActivity : ComponentActivity() {
                         NewProjectScreen(
                             defaultSettings = userSettings,
                             onBack = { navController.popBackStack() },
-                            onCreateProject = { name, aspect, res, fps, fit, zoom, trans ->
+                            onCreateProject = { name, aspect, res, fps, fit, autoTrans, transDurMs ->
                                 homeViewModel.createProject(
                                     name = name,
                                     aspectRatio = aspect,
                                     resolution = res,
                                     fps = fps,
                                     fitMode = fit,
-                                    zoomMode = zoom,
-                                    transitionMode = trans
+                                    autoTransitionEnabled = autoTrans,
+                                    transitionDurationMs = transDurMs
                                 ) { createdId ->
                                     navController.navigate(StudioRoute(createdId)) {
                                         popUpTo(HomeRoute)

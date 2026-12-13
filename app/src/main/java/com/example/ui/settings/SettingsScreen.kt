@@ -32,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -53,14 +54,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.example.DocuMakerApplication
 import com.example.data.model.AspectRatioOption
-import com.example.data.model.AutoTransitionMode
-import com.example.data.model.AutoZoomMode
 import com.example.data.model.PreviewQuality
 import com.example.data.model.VideoResolution
 import com.example.data.prefs.UserSettings
 import com.example.engine.media.MediaAssetManager
+import com.example.engine.render.AllTransitionsAutoEngine
 import com.example.ui.theme.StudioRose
 import com.example.ui.theme.ThemeMode
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -158,22 +159,48 @@ fun SettingsScreen(
                     }
                 }
 
-                Text("Default Smart Zoom & Transitions", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AutoZoomMode.entries.forEach { zoom ->
-                        FilterChip(
-                            selected = settings.defaultZoomMode == zoom,
-                            onClick = { scope.launch { viewModel.prefs.updateDefaultZoomMode(zoom) } },
-                            label = { Text(zoom.label) }
+                Text("Default Auto Transition Settings", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Automatic Smart Camera Zoom Engine is always enabled across new projects using the 16-step image-order sequence.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AutoTransitionMode.entries.forEach { trans ->
-                        FilterChip(
-                            selected = settings.defaultTransitionMode == trans,
-                            onClick = { scope.launch { viewModel.prefs.updateDefaultTransitionMode(trans) } },
-                            label = { Text(trans.label) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Default Auto Transition", style = MaterialTheme.typography.titleSmall)
+                            Switch(
+                                checked = settings.defaultAutoTransitionEnabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch { viewModel.prefs.updateDefaultAutoTransitionEnabled(enabled) }
+                                }
+                            )
+                        }
+                        val durMs = AllTransitionsAutoEngine.clampAndSnapDurationMs(settings.defaultTransitionDurationMs)
+                        val durStep = (durMs / AllTransitionsAutoEngine.STEP_DURATION_MS).coerceIn(1, 10)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Default Transition Duration", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                AllTransitionsAutoEngine.formatDurationSeconds(durMs),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Slider(
+                            value = durStep.toFloat(),
+                            onValueChange = { rawStep ->
+                                val ms = rawStep.roundToInt().coerceIn(1, 10) * AllTransitionsAutoEngine.STEP_DURATION_MS
+                                scope.launch { viewModel.prefs.updateDefaultTransitionDurationMs(ms) }
+                            },
+                            valueRange = 1f..10f,
+                            steps = 8
                         )
                     }
                 }

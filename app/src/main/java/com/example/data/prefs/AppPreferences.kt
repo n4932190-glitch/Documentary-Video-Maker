@@ -9,10 +9,9 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AspectRatioOption
-import com.example.data.model.AutoTransitionMode
-import com.example.data.model.AutoZoomMode
 import com.example.data.model.PreviewQuality
 import com.example.data.model.VideoResolution
+import com.example.engine.render.AllTransitionsAutoEngine
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -24,8 +23,8 @@ data class UserSettings(
     val defaultAspectRatio: AspectRatioOption = AspectRatioOption.RATIO_16_9,
     val defaultResolution: VideoResolution = VideoResolution.FHD_1080P,
     val defaultFps: Int = 30,
-    val defaultZoomMode: AutoZoomMode = AutoZoomMode.AUTO_ZOOM_IN,
-    val defaultTransitionMode: AutoTransitionMode = AutoTransitionMode.SMART_AUTO,
+    val defaultAutoTransitionEnabled: Boolean = true,
+    val defaultTransitionDurationMs: Int = AllTransitionsAutoEngine.DEFAULT_DURATION_MS,
     val previewQuality: PreviewQuality = PreviewQuality.MEDIUM,
     val autosaveEnabled: Boolean = true,
     val autosaveIntervalSeconds: Int = 15
@@ -38,8 +37,8 @@ class AppPreferences(private val context: Context) {
         val DEFAULT_ASPECT_RATIO = stringPreferencesKey("default_aspect_ratio")
         val DEFAULT_RESOLUTION = stringPreferencesKey("default_resolution")
         val DEFAULT_FPS = intPreferencesKey("default_fps")
-        val DEFAULT_ZOOM_MODE = stringPreferencesKey("default_zoom_mode")
-        val DEFAULT_TRANSITION_MODE = stringPreferencesKey("default_transition_mode")
+        val DEFAULT_AUTO_TRANSITION_ENABLED = booleanPreferencesKey("default_auto_transition_enabled")
+        val DEFAULT_TRANSITION_DURATION_MS = intPreferencesKey("default_transition_duration_ms")
         val PREVIEW_QUALITY = stringPreferencesKey("preview_quality")
         val AUTOSAVE_ENABLED = booleanPreferencesKey("autosave_enabled")
         val AUTOSAVE_INTERVAL_SEC = intPreferencesKey("autosave_interval_sec")
@@ -51,8 +50,10 @@ class AppPreferences(private val context: Context) {
             defaultAspectRatio = prefs[Keys.DEFAULT_ASPECT_RATIO]?.let { runCatching { AspectRatioOption.valueOf(it) }.getOrNull() } ?: AspectRatioOption.RATIO_16_9,
             defaultResolution = prefs[Keys.DEFAULT_RESOLUTION]?.let { runCatching { VideoResolution.valueOf(it) }.getOrNull() } ?: VideoResolution.FHD_1080P,
             defaultFps = prefs[Keys.DEFAULT_FPS] ?: 30,
-            defaultZoomMode = prefs[Keys.DEFAULT_ZOOM_MODE]?.let { runCatching { AutoZoomMode.valueOf(it) }.getOrNull() } ?: AutoZoomMode.AUTO_ZOOM_IN,
-            defaultTransitionMode = prefs[Keys.DEFAULT_TRANSITION_MODE]?.let { runCatching { AutoTransitionMode.valueOf(it) }.getOrNull() } ?: AutoTransitionMode.SMART_AUTO,
+            defaultAutoTransitionEnabled = prefs[Keys.DEFAULT_AUTO_TRANSITION_ENABLED] ?: true,
+            defaultTransitionDurationMs = AllTransitionsAutoEngine.clampAndSnapDurationMs(
+                prefs[Keys.DEFAULT_TRANSITION_DURATION_MS] ?: AllTransitionsAutoEngine.DEFAULT_DURATION_MS
+            ),
             previewQuality = prefs[Keys.PREVIEW_QUALITY]?.let { runCatching { PreviewQuality.valueOf(it) }.getOrNull() } ?: PreviewQuality.MEDIUM,
             autosaveEnabled = prefs[Keys.AUTOSAVE_ENABLED] ?: true,
             autosaveIntervalSeconds = prefs[Keys.AUTOSAVE_INTERVAL_SEC] ?: 15
@@ -75,12 +76,13 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.DEFAULT_FPS] = fps }
     }
 
-    suspend fun updateDefaultZoomMode(mode: AutoZoomMode) {
-        context.dataStore.edit { it[Keys.DEFAULT_ZOOM_MODE] = mode.name }
+    suspend fun updateDefaultAutoTransitionEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DEFAULT_AUTO_TRANSITION_ENABLED] = enabled }
     }
 
-    suspend fun updateDefaultTransitionMode(mode: AutoTransitionMode) {
-        context.dataStore.edit { it[Keys.DEFAULT_TRANSITION_MODE] = mode.name }
+    suspend fun updateDefaultTransitionDurationMs(durationMs: Int) {
+        val snapped = AllTransitionsAutoEngine.clampAndSnapDurationMs(durationMs)
+        context.dataStore.edit { it[Keys.DEFAULT_TRANSITION_DURATION_MS] = snapped }
     }
 
     suspend fun updatePreviewQuality(quality: PreviewQuality) {

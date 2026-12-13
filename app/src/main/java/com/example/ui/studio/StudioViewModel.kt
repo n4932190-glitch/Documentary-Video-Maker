@@ -7,8 +7,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.DocuMakerApplication
 import com.example.data.model.AudioClip
 import com.example.data.model.AudioTrackType
-import com.example.data.model.AutoTransitionMode
-import com.example.data.model.AutoZoomMode
 import com.example.data.model.DocumentaryProjectData
 import com.example.data.model.ImageAdjustments
 import com.example.data.model.ImageFitMode
@@ -21,10 +19,8 @@ import com.example.data.model.TextAnimationType
 import com.example.data.model.TextOverlayItem
 import com.example.data.model.TimelineClip
 import com.example.data.model.TrackLockState
-import com.example.data.model.TransitionConfig
-import com.example.data.model.TransitionType
-import com.example.data.model.ZoomConfig
 import com.example.engine.preview.TimelineAudioSyncPlayer
+import com.example.engine.render.AllTransitionsAutoEngine
 import com.example.engine.script.ScriptParseResult
 import com.example.engine.script.TimestampScriptEngine
 import kotlinx.coroutines.Job
@@ -140,7 +136,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val checkedAudio = loaded.audioClips.map { audio ->
                 audio.copy(isAvailable = mediaAssetManager.checkUriAvailable(audio.uriString))
             }
-            val refreshed = loaded.copy(images = checkedImages, audioClips = checkedAudio)
+            val syncedClips = if (loaded.autoTransitionEnabled && loaded.clips.size > 1 &&
+                loaded.clips.sortedBy { it.startUs }.drop(1).any { it.transitionEffect == null }
+            ) {
+                AllTransitionsAutoEngine.syncTransitionsForClips(
+                    loaded.clips.sortedBy { it.startUs },
+                    preserveExisting = true
+                )
+            } else {
+                loaded.clips
+            }
+            val refreshed = loaded.copy(
+                images = checkedImages,
+                audioClips = checkedAudio,
+                clips = syncedClips
+            )
             _project.value = refreshed
             _selectedClipId.value = refreshed.clips.firstOrNull()?.id
             _selectedAudioId.value = refreshed.audioClips.firstOrNull()?.id
@@ -346,9 +356,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val starterScript = TimestampScriptEngine.generateDefaultScriptForImages(allImages, 5)
                     val parsed = TimestampScriptEngine.parseAndValidate(starterScript, allImages)
                     val clips = TimestampScriptEngine.buildClipsFromEntries(
-                        parsed.entries, allImages, emptyList(),
-                        proj.defaultZoomMode, proj.defaultTransitionMode,
-                        proj.defaultTransitionType, proj.defaultTransitionDurationMs, proj.randomSeed
+                        entries = parsed.entries,
+                        images = allImages,
+                        existingClips = emptyList()
                     )
                     proj.copy(
                         images = allImages,
@@ -516,12 +526,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val newClips = TimestampScriptEngine.buildClipsFromEntries(
                 entries = result.entries,
                 images = current.images,
-                existingClips = current.clips,
-                defaultZoomMode = current.defaultZoomMode,
-                defaultTransitionMode = current.defaultTransitionMode,
-                defaultTransitionType = current.defaultTransitionType,
-                defaultTransitionDurationMs = current.defaultTransitionDurationMs,
-                randomSeed = current.randomSeed
+                existingClips = current.clips
             )
             current.copy(
                 clips = newClips,
@@ -626,119 +631,48 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun resequenceClips(clips: List<TimelineClip>): List<TimelineClip> {
         var cursor = 0L
-        return clips.map { clip ->
+        val timed = clips.map { clip ->
             val dur = clip.durationUs.coerceAtLeast(500_000L)
             val next = clip.copy(startUs = cursor, endUs = cursor + dur)
             cursor += dur
             next
         }
+        return AllTransitionsAutoEngine.syncTransitionsForClips(timed, preserveExisting = true)
     }
 
-    // --- Smart Zoom ---
+    // --- All Transitions Auto Engine ---
 
-    fun updateClipZoom(clipId: String, zoomConfig: ZoomConfig) {
-        mutateProject { proj ->
-            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(zoomConfig = zoomConfig) else it })
+    fun setAutoTransitionEnabled(enabled: Boolean) {
+        if (_project.value?.trackState?.transitionsLocked == true) {
+            _statusMessage.value = "Transitions track is locked."
+            return
         }
-    }
-
-    fun applyZoomToAllClips(zoomConfig: ZoomConfig) {
         mutateProject { proj ->
-            proj.copy(clips = proj.clips.map { it.copy(zoomConfig = zoomConfig) })
-        }
-        _statusMessage.value = "Zoom applied to all ${ _project.value?.clips?.size ?: 0 } clips"
-    }
-
-    fun detectFaceForClip(clipId: String) {
-        val proj = _project.value ?: return
-        val clip = proj.clips.firstOrNull { it.id == clipId } ?: return
-        val img = proj.images.firstOrNull { it.id == clip.imageId } ?: return
-        viewModelScope.launch {
-            _isBusy.value = true
-            val faceCenter = mediaAssetManager.detectPrimaryFaceCenterNormalized(img.uriString)
-            _isBusy.value = false
-            if (faceCenter != null) {
-                updateClipZoom(
-                    clipId,
-                    clip.zoomConfig.copy(
-                        autoMode = AutoZoomMode.FACE_FOCUS,
-                        manualOverride = false,
-                        faceFocusX = faceCenter.x,
-                        faceFocusY = faceCenter.y
-                    )
+            val updatedClips = if (enabled) {
+                AllTransitionsAutoEngine.syncTransitionsForClips(
+                    clips = proj.clips.sortedBy { it.startUs },
+                    preserveExisting = true
                 )
-                _statusMessage.value = "On-device face focus locked at (${(faceCenter.x * 100).toInt()}%, ${(faceCenter.y * 100).toInt()}%)"
             } else {
-                updateClipZoom(
-                    clipId,
-                    clip.zoomConfig.copy(
-                        autoMode = AutoZoomMode.CENTER_FOCUS,
-                        manualOverride = false,
-                        faceFocusX = null,
-                        faceFocusY = null
-                    )
-                )
-                _statusMessage.value = "No face detected; safely fell back to Center Focus."
-            }
-        }
-    }
-
-    // --- Transitions ---
-
-    fun updateClipTransition(clipId: String, transition: TransitionConfig) {
-        if (_project.value?.trackState?.transitionsLocked == true) {
-            _statusMessage.value = "Transitions track is locked."
-            return
-        }
-        mutateProject { proj ->
-            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(transitionIn = transition) else it })
-        }
-    }
-
-    fun applyTransitionToAllClips(transition: TransitionConfig) {
-        if (_project.value?.trackState?.transitionsLocked == true) {
-            _statusMessage.value = "Transitions track is locked."
-            return
-        }
-        mutateProject { proj ->
-            proj.copy(
-                defaultTransitionType = transition.type,
-                defaultTransitionDurationMs = transition.durationMs,
-                clips = proj.clips.map { it.copy(transitionIn = transition) }
-            )
-        }
-        _statusMessage.value = "Applied ${transition.type.label} to all clips"
-    }
-
-    fun applyAutoTransitionMode(mode: AutoTransitionMode, durationMs: Int) {
-        if (_project.value?.trackState?.transitionsLocked == true) {
-            _statusMessage.value = "Transitions track is locked."
-            return
-        }
-        mutateProject { proj ->
-            val updated = proj.clips.mapIndexed { idx, clip ->
-                val resolved = TimestampScriptEngine.resolveAutoTransition(
-                    index = idx,
-                    mode = mode,
-                    defaultType = proj.defaultTransitionType,
-                    durationMs = durationMs,
-                    randomSeed = proj.randomSeed
-                )
-                clip.copy(transitionIn = resolved)
+                proj.clips
             }
             proj.copy(
-                defaultTransitionMode = mode,
-                defaultTransitionDurationMs = durationMs,
-                clips = updated
+                autoTransitionEnabled = enabled,
+                clips = updatedClips
             )
         }
-        _statusMessage.value = "Transition mode set to ${mode.label}"
+        _statusMessage.value = if (enabled) "Auto Transition ON" else "Auto Transition OFF (Direct cuts)"
     }
 
-    fun disableAllTransitions() {
-        applyTransitionToAllClips(
-            TransitionConfig(type = TransitionType.DIRECT_CUT, durationMs = 0, enabled = false, manualOverride = true)
-        )
+    fun setTransitionDurationMs(durationMs: Int) {
+        if (_project.value?.trackState?.transitionsLocked == true) {
+            _statusMessage.value = "Transitions track is locked."
+            return
+        }
+        val snapped = AllTransitionsAutoEngine.clampAndSnapDurationMs(durationMs)
+        mutateProject { proj ->
+            proj.copy(transitionDurationMs = snapped)
+        }
     }
 
     // --- Audio Manager ---

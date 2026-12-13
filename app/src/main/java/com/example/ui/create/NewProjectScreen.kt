@@ -30,6 +30,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -44,13 +46,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AspectRatioOption
-import com.example.data.model.AutoTransitionMode
-import com.example.data.model.AutoZoomMode
 import com.example.data.model.ImageFitMode
 import com.example.data.model.VideoResolution
 import com.example.data.prefs.UserSettings
 import com.example.engine.export.EncoderCapabilityChecker
+import com.example.engine.render.AllTransitionsAutoEngine
 import com.example.ui.theme.StudioAmber
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -63,8 +65,8 @@ fun NewProjectScreen(
         resolution: VideoResolution,
         fps: Int,
         fitMode: ImageFitMode,
-        zoomMode: AutoZoomMode,
-        transitionMode: AutoTransitionMode
+        autoTransitionEnabled: Boolean,
+        transitionDurationMs: Int
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -75,10 +77,15 @@ fun NewProjectScreen(
     var resolution by remember(defaultSettings) { mutableStateOf(defaultSettings.defaultResolution) }
     var fps by remember(defaultSettings) { mutableIntStateOf(defaultSettings.defaultFps) }
     var fitMode by remember { mutableStateOf(ImageFitMode.FILL) }
-    var zoomMode by remember(defaultSettings) { mutableStateOf(defaultSettings.defaultZoomMode) }
-    var transitionMode by remember(defaultSettings) { mutableStateOf(defaultSettings.defaultTransitionMode) }
+    var autoTransitionEnabled by remember(defaultSettings) {
+        mutableStateOf(defaultSettings.defaultAutoTransitionEnabled)
+    }
+    var transitionDurationMs by remember(defaultSettings) {
+        mutableIntStateOf(AllTransitionsAutoEngine.clampAndSnapDurationMs(defaultSettings.defaultTransitionDurationMs))
+    }
 
     val fpsOptions = listOf(24, 25, 30, 50, 60)
+    val durationStep = (transitionDurationMs / AllTransitionsAutoEngine.STEP_DURATION_MS).coerceIn(1, 10)
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -196,31 +203,55 @@ fun NewProjectScreen(
                     }
                 }
 
-                SectionLabel("Default Smart Zoom")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AutoZoomMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = zoomMode == mode,
-                            onClick = { zoomMode = mode },
-                            label = { Text(mode.label) }
+                SectionLabel("Camera Motion & Transitions")
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Automatic Smart Camera Zoom Engine: Active (16-step 1.00x–1.25x sequence by image order)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                }
-
-                SectionLabel("Default Transition Mode")
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AutoTransitionMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = transitionMode == mode,
-                            onClick = { transitionMode = mode },
-                            label = { Text(mode.label) }
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto Transition", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "Automatically assigns all 32 transitions without repeats",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = autoTransitionEnabled,
+                                onCheckedChange = { autoTransitionEnabled = it },
+                                modifier = Modifier.testTag("new_project_auto_transition_switch")
+                            )
+                        }
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Transition Duration", style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    text = AllTransitionsAutoEngine.formatDurationSeconds(transitionDurationMs),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Slider(
+                                value = durationStep.toFloat(),
+                                onValueChange = { rawStep ->
+                                    transitionDurationMs =
+                                        rawStep.roundToInt().coerceIn(1, 10) * AllTransitionsAutoEngine.STEP_DURATION_MS
+                                },
+                                valueRange = 1f..10f,
+                                steps = 8
+                            )
+                        }
                     }
                 }
 
@@ -234,8 +265,8 @@ fun NewProjectScreen(
                             resolution,
                             fps,
                             fitMode,
-                            zoomMode,
-                            transitionMode
+                            autoTransitionEnabled,
+                            transitionDurationMs
                         )
                     },
                     shape = RoundedCornerShape(14.dp),

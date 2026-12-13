@@ -1,13 +1,9 @@
 package com.example.engine.script
 
-import com.example.data.model.AutoTransitionMode
-import com.example.data.model.AutoZoomMode
 import com.example.data.model.ProjectImageItem
 import com.example.data.model.TimelineClip
 import com.example.data.model.TimestampEntry
-import com.example.data.model.TransitionConfig
-import com.example.data.model.TransitionType
-import com.example.data.model.ZoomConfig
+import com.example.engine.render.AllTransitionsAutoEngine
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.random.Random
@@ -324,26 +320,13 @@ object TimestampScriptEngine {
         entries: List<TimestampEntry>,
         images: List<ProjectImageItem>,
         existingClips: List<TimelineClip>,
-        defaultZoomMode: AutoZoomMode,
-        defaultTransitionMode: AutoTransitionMode,
-        defaultTransitionType: TransitionType,
-        defaultTransitionDurationMs: Int,
-        randomSeed: Long
+        random: Random = Random.Default
     ): List<TimelineClip> {
         val imagesByNumber = images.associateBy { it.imageNumber }
-        return entries.mapIndexedNotNull { index, entry ->
+        val rawClips = entries.mapIndexedNotNull { index, entry ->
             val img = imagesByNumber[entry.imageNumber] ?: return@mapIndexedNotNull null
             val existing = existingClips.getOrNull(index)
                 ?.takeIf { it.imageNumber == entry.imageNumber }
-
-            val zoomConfig = existing?.zoomConfig ?: ZoomConfig(autoMode = defaultZoomMode)
-            val transitionIn = existing?.transitionIn ?: resolveAutoTransition(
-                index = index,
-                mode = defaultTransitionMode,
-                defaultType = defaultTransitionType,
-                durationMs = defaultTransitionDurationMs,
-                randomSeed = randomSeed
-            )
 
             TimelineClip(
                 id = existing?.id ?: java.util.UUID.randomUUID().toString(),
@@ -351,51 +334,14 @@ object TimestampScriptEngine {
                 imageNumber = img.imageNumber,
                 startUs = entry.startUs,
                 endUs = entry.endUs,
-                zoomConfig = zoomConfig,
-                transitionIn = transitionIn,
+                transitionEffect = existing?.transitionEffect,
                 label = img.displayName
             )
         }
-    }
-
-    fun resolveAutoTransition(
-        index: Int,
-        mode: AutoTransitionMode,
-        defaultType: TransitionType,
-        durationMs: Int,
-        randomSeed: Long
-    ): TransitionConfig {
-        val type = when (mode) {
-            AutoTransitionMode.DIRECT_CUTS -> TransitionType.DIRECT_CUT
-            AutoTransitionMode.SMOOTH -> TransitionType.CROSS_DISSOLVE
-            AutoTransitionMode.SAME_ALL -> defaultType
-            AutoTransitionMode.RANDOM -> {
-                val pool = listOf(
-                    TransitionType.CROSS_DISSOLVE,
-                    TransitionType.SLIDE_LEFT,
-                    TransitionType.SLIDE_RIGHT,
-                    TransitionType.ZOOM_TRANSITION,
-                    TransitionType.BLUR_TRANSITION,
-                    TransitionType.FADE_IN
-                )
-                val rng = Random(randomSeed + index * 31L)
-                pool[rng.nextInt(pool.size)]
-            }
-            AutoTransitionMode.SMART_AUTO -> {
-                if (index == 0) TransitionType.FADE_IN
-                else when (index % 4) {
-                    1 -> TransitionType.CROSS_DISSOLVE
-                    2 -> TransitionType.SLIDE_LEFT
-                    3 -> TransitionType.ZOOM_TRANSITION
-                    else -> TransitionType.CROSS_DISSOLVE
-                }
-            }
-        }
-        return TransitionConfig(
-            type = type,
-            durationMs = if (type == TransitionType.DIRECT_CUT) 0 else durationMs,
-            enabled = type != TransitionType.DIRECT_CUT,
-            manualOverride = false
+        return AllTransitionsAutoEngine.syncTransitionsForClips(
+            clips = rawClips,
+            preserveExisting = true,
+            random = random
         )
     }
 
